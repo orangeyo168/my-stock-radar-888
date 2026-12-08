@@ -246,15 +246,21 @@
   <div id="trade-modal" class="modal-backdrop hidden">
     <div class="modal-card">
       <div class="row-between" style="margin-bottom: 14px;">
-        <h3 style="margin: 0; font-size: 16px;">紀錄買進持股（本機私密儲存）</h3>
+        <h3 id="m-title" style="margin: 0; font-size: 16px;">紀錄買進持股（本機私密儲存）</h3>
         <button class="btn" onclick="closeModal()" style="padding: 4px 10px;">關閉</button>
       </div>
       <div style="display: flex; flex-direction: column; gap: 11px; font-size: 12px;">
-        <div>
-          <label style="color: var(--muted); display: block; margin-bottom: 4px;">股票代號（輸入 4 碼自動帶入最新季線）</label>
-          <input id="m-code" type="text" class="input" placeholder="例如：2395 或 3661" oninput="autofillStockInfo(this.value)" />
-          <div id="m-stock-hint" style="font-size: 11px; color: var(--primary); margin-top: 4px; font-weight: 700;"></div>
+        <div style="display: grid; grid-template-columns: 1.15fr 1fr; gap: 10px;">
+          <div>
+            <label style="color: var(--muted); display: block; margin-bottom: 4px;">股票代號（4 碼）</label>
+            <input id="m-code" type="text" class="input" placeholder="例如：2395" oninput="autofillStockInfo(this.value, true)" />
+          </div>
+          <div>
+            <label style="color: var(--muted); display: block; margin-bottom: 4px;">買進日期</label>
+            <input id="m-date" type="date" class="input mono" />
+          </div>
         </div>
+        <div id="m-stock-hint" style="font-size: 11px; color: var(--primary); margin-top: -6px; font-weight: 700;"></div>
         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
           <div>
             <label style="color: var(--muted); display: block; margin-bottom: 4px;">買進成交價 (元)</label>
@@ -271,7 +277,7 @@
         </div>
         <div style="display: flex; gap: 8px; margin-top: 6px;">
           <button class="btn" style="flex: 1; padding: 10px;" onclick="closeModal()">取消</button>
-          <button class="btn btn-primary" style="flex: 1; padding: 10px;" onclick="saveTrade()">儲存追蹤</button>
+          <button id="m-save-btn" class="btn btn-primary" style="flex: 1; padding: 10px;" onclick="saveTrade()">儲存追蹤</button>
         </div>
       </div>
     </div>
@@ -285,6 +291,7 @@
     let APP_DATA = null;
     let STOCK_MAP = {};
     let HOLDINGS = [];
+    let EDITING_IDX = -1;
 
     function b64ToBytes(b64) {
       const bin = atob(b64);
@@ -613,7 +620,10 @@
 
             <div class="row-between" style="border-top:1px solid var(--border); padding-top:9px; gap:10px;">
               <span style="font-size:12px;">${sig.advice}</span>
-              <button class="btn btn-danger" style="flex-shrink:0; padding:5px 9px; font-size:11px;" onclick="removeHolding(${idx})">已賣出移除</button>
+              <div style="display:flex; gap:6px; flex-shrink:0;">
+                <button class="btn" style="padding:5px 10px; font-size:11px;" onclick="editHolding(${idx})">✏️ 編輯</button>
+                <button class="btn btn-danger" style="padding:5px 9px; font-size:11px;" onclick="removeHolding(${idx})">已賣出移除</button>
+              </div>
             </div>
           </div>
         `;
@@ -665,22 +675,33 @@
       window.scrollTo({ top: 0, behavior: "smooth" });
     }
 
-    function autofillStockInfo(val) {
+    function autofillStockInfo(val, allowOverwrite) {
       const code = (val || "").trim().split(/\s+/)[0];
       const hint = document.getElementById("m-stock-hint");
       if (STOCK_MAP[code]) {
         const s = STOCK_MAP[code];
         hint.textContent = `已找到：${s.name}（現價 ${s.close} 元｜季線 ${s.ma60.toFixed(1)} 元）`;
-        if (!document.getElementById("m-cost").value) document.getElementById("m-cost").value = s.close;
-        const recStop = +(Math.min(s.close * 0.965, s.ma60 * 0.985)).toFixed(1);
-        document.getElementById("m-stop").value = recStop;
+        if (allowOverwrite) {
+          const isChangedCode = EDITING_IDX >= 0 && HOLDINGS[EDITING_IDX] && HOLDINGS[EDITING_IDX].code !== code;
+          if (!document.getElementById("m-cost").value || isChangedCode) {
+            document.getElementById("m-cost").value = s.close;
+          }
+          if (EDITING_IDX < 0 || isChangedCode || !document.getElementById("m-stop").value) {
+            const recStop = +(Math.min(s.close * 0.965, s.ma60 * 0.985)).toFixed(1);
+            document.getElementById("m-stop").value = recStop;
+          }
+        }
       } else {
         hint.textContent = "";
       }
     }
 
     function openModal(code, price, ma60) {
+      EDITING_IDX = -1;
+      document.getElementById("m-title").textContent = "紀錄買進持股（本機私密儲存）";
+      document.getElementById("m-save-btn").textContent = "儲存追蹤";
       document.getElementById("m-code").value = code || "";
+      document.getElementById("m-date").value = new Date().toISOString().slice(0, 10);
       document.getElementById("m-cost").value = price || "";
       document.getElementById("m-shares").value = 10;
       if (price && ma60) {
@@ -688,11 +709,31 @@
       } else {
         document.getElementById("m-stop").value = "";
       }
-      autofillStockInfo(code);
+      autofillStockInfo(code, !price);
+      document.getElementById("trade-modal").classList.remove("hidden");
+    }
+
+    function editHolding(idx) {
+      if (idx < 0 || idx >= HOLDINGS.length) return;
+      const h = HOLDINGS[idx];
+      const live = STOCK_MAP[h.code];
+      const ma60 = live ? live.ma60 : h.costPrice * 0.96;
+      const defaultStop = +(Math.min(h.costPrice * 0.965, ma60 * 0.985)).toFixed(1);
+
+      EDITING_IDX = idx;
+      document.getElementById("m-title").textContent = "編輯持股紀錄（本機私密儲存）";
+      document.getElementById("m-save-btn").textContent = "儲存修改";
+      document.getElementById("m-code").value = h.code || "";
+      document.getElementById("m-date").value = h.buyDate || new Date().toISOString().slice(0, 10);
+      document.getElementById("m-cost").value = h.costPrice;
+      document.getElementById("m-shares").value = h.shares;
+      document.getElementById("m-stop").value = h.customStopPrice || defaultStop;
+      autofillStockInfo(h.code, false);
       document.getElementById("trade-modal").classList.remove("hidden");
     }
 
     function closeModal() {
+      EDITING_IDX = -1;
       document.getElementById("trade-modal").classList.add("hidden");
     }
 
@@ -701,19 +742,28 @@
       if (!raw) return;
       const code = raw.split(/\s+/)[0];
       const live = STOCK_MAP[code];
+      const prevName = (EDITING_IDX >= 0 && HOLDINGS[EDITING_IDX] && HOLDINGS[EDITING_IDX].code === code)
+        ? HOLDINGS[EDITING_IDX].name
+        : code;
       const cost = parseFloat(document.getElementById("m-cost").value) || (live ? live.close : 100);
       const shares = parseInt(document.getElementById("m-shares").value, 10) || 10;
       const stopVal = parseFloat(document.getElementById("m-stop").value) || +(cost * 0.965).toFixed(1);
-      const today = new Date().toISOString().slice(0, 10);
+      const buyDate = document.getElementById("m-date").value || new Date().toISOString().slice(0, 10);
 
-      HOLDINGS.unshift({
+      const record = {
         code: code,
-        name: live ? live.name : code,
-        buyDate: today,
+        name: live ? live.name : prevName,
+        buyDate: buyDate,
         costPrice: cost,
         shares: shares,
         customStopPrice: stopVal
-      });
+      };
+
+      if (EDITING_IDX >= 0 && EDITING_IDX < HOLDINGS.length) {
+        HOLDINGS[EDITING_IDX] = record;
+      } else {
+        HOLDINGS.unshift(record);
+      }
       persistHoldings();
       closeModal();
       renderPortfolio();
@@ -721,6 +771,11 @@
     }
 
     function removeHolding(idx) {
+      const h = HOLDINGS[idx];
+      if (!h) return;
+      const live = STOCK_MAP[h.code];
+      const label = `${h.code} ${live ? live.name : h.name}`;
+      if (!confirm(`確定要將「${label}」標記已賣出並移除追蹤嗎？`)) return;
       HOLDINGS.splice(idx, 1);
       persistHoldings();
       renderPortfolio();
