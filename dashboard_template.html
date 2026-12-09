@@ -292,6 +292,10 @@
           <label style="color: var(--muted); display: block; margin-bottom: 4px;">自訂硬停損價 (元，預設取成本 -3.5% 與季線較嚴格者)</label>
           <input id="m-stop" type="number" step="0.05" class="input mono" placeholder="640" />
         </div>
+        <label id="m-merge-wrap" class="hidden" style="display:flex; align-items:flex-start; gap:7px; padding:8px 10px; border-radius:11px; background:var(--green-bg); color:var(--green); font-size:11px; font-weight:700; cursor:pointer;">
+          <input id="m-merge" type="checkbox" checked style="margin-top:2px;" />
+          <span id="m-merge-text">已有同檔持股，自動合併股數並重算平均成本與停損</span>
+        </label>
         <div style="display: flex; gap: 8px; margin-top: 6px;">
           <button class="btn" style="flex: 1; padding: 10px;" onclick="closeModal()">取消</button>
           <button id="m-save-btn" class="btn btn-primary" style="flex: 1; padding: 10px;" onclick="saveTrade()">儲存追蹤</button>
@@ -786,6 +790,19 @@
       window.scrollTo({ top: 0, behavior: "smooth" });
     }
 
+    function updateMergeBanner(code) {
+      const wrap = document.getElementById("m-merge-wrap");
+      const txt = document.getElementById("m-merge-text");
+      if (!wrap || !txt) return;
+      const existing = (EDITING_IDX < 0 && code) ? HOLDINGS.find(h => h.code === code) : null;
+      if (existing) {
+        wrap.classList.remove("hidden");
+        txt.textContent = `已有 ${existing.code} 持股（${existing.shares} 股 @ ${existing.costPrice} 元），儲存後自動合併股數並依新平均成本重算停損！`;
+      } else {
+        wrap.classList.add("hidden");
+      }
+    }
+
     function autofillStockInfo(val, allowOverwrite) {
       const code = (val || "").trim().split(/\s+/)[0];
       const hint = document.getElementById("m-stock-hint");
@@ -805,12 +822,14 @@
       } else {
         hint.textContent = "";
       }
+      updateMergeBanner(code);
     }
 
     function openModal(code, price, ma60) {
       EDITING_IDX = -1;
       document.getElementById("m-title").textContent = "紀錄買進持股（本機私密儲存）";
       document.getElementById("m-save-btn").textContent = "儲存追蹤";
+      document.getElementById("m-merge").checked = true;
       document.getElementById("m-code").value = code || "";
       document.getElementById("m-date").value = new Date().toISOString().slice(0, 10);
       document.getElementById("m-cost").value = price || "";
@@ -861,19 +880,43 @@
       const stopVal = parseFloat(document.getElementById("m-stop").value) || +(cost * 0.965).toFixed(1);
       const buyDate = document.getElementById("m-date").value || new Date().toISOString().slice(0, 10);
 
-      const record = {
-        code: code,
-        name: live ? live.name : prevName,
-        buyDate: buyDate,
-        costPrice: cost,
-        shares: shares,
-        customStopPrice: stopVal
-      };
-
       if (EDITING_IDX >= 0 && EDITING_IDX < HOLDINGS.length) {
-        HOLDINGS[EDITING_IDX] = record;
+        HOLDINGS[EDITING_IDX] = {
+          code: code,
+          name: live ? live.name : prevName,
+          buyDate: buyDate,
+          costPrice: cost,
+          shares: shares,
+          customStopPrice: stopVal
+        };
       } else {
-        HOLDINGS.unshift(record);
+        const shouldMerge = document.getElementById("m-merge") && document.getElementById("m-merge").checked;
+        const existIdx = shouldMerge ? HOLDINGS.findIndex(h => h.code === code) : -1;
+        if (existIdx >= 0) {
+          const prev = HOLDINGS[existIdx];
+          const totalShares = (prev.shares || 0) + shares;
+          const totalAmt = (prev.costPrice * (prev.shares || 0)) + (cost * shares);
+          const avgCost = totalShares > 0 ? +(totalAmt / totalShares).toFixed(2) : cost;
+          const ma60 = live ? live.ma60 : avgCost * 0.96;
+          const recalcStop = +(Math.min(avgCost * 0.965, ma60 * 0.985)).toFixed(1);
+          HOLDINGS[existIdx] = {
+            code: code,
+            name: live ? live.name : (prev.name || code),
+            buyDate: buyDate >= (prev.buyDate || "") ? buyDate : prev.buyDate,
+            costPrice: avgCost,
+            shares: totalShares,
+            customStopPrice: recalcStop
+          };
+        } else {
+          HOLDINGS.unshift({
+            code: code,
+            name: live ? live.name : prevName,
+            buyDate: buyDate,
+            costPrice: cost,
+            shares: shares,
+            customStopPrice: stopVal
+          });
+        }
       }
       persistHoldings();
       closeModal();
